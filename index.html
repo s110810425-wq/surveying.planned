@@ -1,0 +1,420 @@
+<!DOCTYPE html>
+<html lang="zh-Hant-TW">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SurveyGIS Planner — 測量與航線規劃系統 (UAV / 水深)</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/ol@v10.2.1/ol.css" />
+  <link rel="stylesheet" href="css/gis-theme.css" />
+</head>
+<body>
+  <div id="map"></div>
+
+  <!-- 拖曳匯入全螢幕遮罩 -->
+  <div id="drop-overlay" class="drop-overlay" hidden>
+    <div class="drop-box">
+      <div class="drop-icon">⇧</div>
+      <div class="drop-title">放開滑鼠以匯入測區檔案</div>
+      <div class="drop-sub">支援 .shp（可連同 .prj/.dbf 一起拖入）、.zip、.kml、.kmz、.dxf</div>
+    </div>
+  </div>
+
+  <!-- 地圖全域右鍵選單（非多邊形區僅顯示兩項複製坐標；多邊形區內顯示完整功能） -->
+  <div id="map-context-menu" class="context-menu glass-panel" hidden>
+    <div class="context-menu-title" id="ctx-title">測區多邊形</div>
+
+    <div id="ctx-polygon-group" class="ctx-group">
+      <button id="ctx-generate-uav" class="ctx-item primary">🚁 生成UAV飛行航線</button>
+      <button id="ctx-generate-bathy" class="ctx-item bathy">🚤 生成水深軌跡航線</button>
+      <button id="ctx-edit-feature" class="ctx-item warn">✎ 編輯此多邊形頂點</button>
+      <div class="ctx-divider"></div>
+      <button id="ctx-zoom-feature" class="ctx-item">⌖ 縮放至此多邊形</button>
+      <button id="ctx-clear-path" class="ctx-item danger">✕ 清除目前航線</button>
+    </div>
+
+    <div id="ctx-coord-divider" class="ctx-divider"></div>
+
+    <div class="ctx-group">
+      <button id="ctx-copy-latlon" class="ctx-item">複製經緯度坐標</button>
+      <button id="ctx-copy-twd97" class="ctx-item">複製TWD97平面坐標</button>
+    </div>
+  </div>
+
+  <!-- 頂部工具列 -->
+  <header class="top-toolbar glass-panel">
+    <div class="brand">
+      <span class="brand-dot"></span>
+      <h1>SurveyGIS <small>UAV &amp; Bathymetry</small></h1>
+    </div>
+
+    <div class="toolbar-actions">
+      <button id="btn-goto-coord" class="tool-btn" title="輸入經緯度 (緯度,經度) 快速定位並放大視角">
+        <span class="icon">◎</span> 經緯度定位
+      </button>
+      <button id="btn-import-file" class="tool-btn" title="匯入測區多邊形 (.shp/.zip/.kml/.kmz/.dxf)">
+        <span class="icon">⇧</span> 匯入測區
+      </button>
+      <input type="file" id="import-file-input" accept=".shp,.prj,.dbf,.shx,.cpg,.zip,.kml,.kmz,.dxf" multiple hidden />
+      <button id="btn-draw-aoi" class="tool-btn primary" title="於地圖繪製測區多邊形">
+        <span class="icon">⬠</span> 手繪測區多邊形
+      </button>
+      <button id="btn-edit-aoi" class="tool-btn" title="拖曳頂點或邊線編輯測區範圍（Alt+點擊刪除頂點）" disabled>
+        <span class="icon">✎</span> 編輯多邊形
+      </button>
+      <button id="btn-zoom-aoi" class="tool-btn" title="縮放至目前測區範圍" disabled>
+        <span class="icon">⌖</span> 定位測區
+      </button>
+      <button id="btn-clear-all" class="tool-btn danger" title="清除測區、航線與定位標記">
+        <span class="icon">✕</span> 清除繪圖
+      </button>
+      <div class="toolbar-divider"></div>
+      <button id="btn-open-export" class="tool-btn success" title="輸出航線 (SHP / KML / KMZ / DXF)" disabled>
+        <span class="icon">⇩</span> 匯出航線 (SHP/KML/KMZ/DXF)
+      </button>
+    </div>
+  </header>
+
+  <!-- 左側欄：上方圖層資料庫 + 下方圖層管理 -->
+  <aside class="left-sidebar">
+    <section class="panel-card glass-panel project-panel">
+      <div class="panel-header">
+        <h2>圖層資料庫</h2>
+        <div class="header-btns">
+          <button id="btn-refresh-db" class="mini-btn" title="重新掃描 database/shp">重新整理</button>
+          <button id="btn-open-folder" class="mini-btn" title="手動掛載本機 shp 目錄">掛載目錄</button>
+        </div>
+        <input type="file" id="folder-input-fallback" webkitdirectory directory multiple hidden />
+      </div>
+      <div class="folder-path-bar" id="project-folder-name">database/shp</div>
+      <ul class="file-tree" id="project-file-list">
+        <li class="empty-hint">正在掃描 <code>database/shp</code> 圖資...</li>
+      </ul>
+    </section>
+
+    <section class="panel-card glass-panel layer-panel">
+      <div class="panel-header">
+        <h2>圖層管理</h2>
+        <span class="badge">NLSC WMTS</span>
+      </div>
+
+      <div class="layer-scroll-body">
+        <div class="layer-section">
+          <div class="section-label">國土測繪中心底圖 (WMTS)</div>
+          <label class="layer-item"><input type="radio" name="basemap" value="EMAP" checked /><span>臺灣通用電子地圖 (EMAP)</span></label>
+          <label class="layer-item"><input type="radio" name="basemap" value="PHOTO2" /><span>臺灣正射影像圖 (PHOTO2)</span></label>
+          <label class="layer-item"><input type="radio" name="basemap" value="PHOTO_MIX" /><span>正射影像混合版 (PHOTO_MIX)</span></label>
+          <label class="layer-item"><input type="radio" name="basemap" value="NONE" /><span>關閉底圖（純黑背景）</span></label>
+          <div class="opacity-control">
+            <span>底圖透明度</span>
+            <input type="range" id="basemap-opacity" min="0" max="100" value="100" />
+            <span id="basemap-opacity-val">100%</span>
+          </div>
+        </div>
+
+        <div class="layer-divider"></div>
+
+        <div class="layer-section">
+          <div class="section-label">專案向量圖層</div>
+          <label class="layer-item"><input type="checkbox" id="toggle-aoi" checked /><span class="swatch swatch-aoi"></span><span>測區範圍多邊形 (AOI)</span></label>
+          <label class="layer-item"><input type="checkbox" id="toggle-path" checked /><span class="swatch swatch-path"></span><span>規劃主航線 (UAV / 水深主線)</span></label>
+          <label class="layer-item"><input type="checkbox" id="toggle-waypoints" checked /><span class="swatch swatch-wp"></span><span>UAV 曝光拍照點位</span></label>
+          <label class="layer-item"><input type="checkbox" id="toggle-checklines" checked /><span class="swatch swatch-check"></span><span>水深檢核線 (Check Lines)</span></label>
+        </div>
+
+        <div class="layer-divider"></div>
+
+        <div class="layer-section">
+          <div class="section-label">已載入之資料庫圖層</div>
+          <div id="db-loaded-layers" class="db-loaded-list">
+            <div class="db-empty-text">尚未雙擊載入資料庫圖層</div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </aside>
+
+  <!-- 右側欄：雙模式航線規劃面板 -->
+  <aside class="right-sidebar panel-card glass-panel">
+    <div class="panel-header">
+      <h2 id="planner-panel-title">UAV 航線規劃</h2>
+      <span class="badge accent" id="calc-crs-badge">運算: EPSG:3826</span>
+    </div>
+
+    <div class="mode-tabs">
+      <button id="tab-mode-uav" class="mode-tab active" data-mode="uav">🚁 UAV 航測</button>
+      <button id="tab-mode-bathy" class="mode-tab" data-mode="bathy">🚤 水深測量</button>
+    </div>
+
+    <div class="form-body">
+      <!-- 模式 1：UAV 航線參數 -->
+      <div id="panel-uav-form" class="mode-form-group">
+        <div class="form-group">
+          <label for="camera-preset">無人機與鏡頭參數模式</label>
+          <select id="camera-preset">
+            <option value="P4RTK" selected>DJI Phantom 4 RTK (1" CMOS, 8.8mm)</option>
+            <option value="M3E">DJI Mavic 3E (4/3 CMOS, 12.29mm)</option>
+            <option value="P1_35">DJI M350 + Zenmuse P1 (35mm)</option>
+            <option value="MANUAL">手動直接輸入航帶間距 (m)</option>
+          </select>
+        </div>
+
+        <div class="form-group">
+          <div class="label-row">
+            <label for="input-azimuth">航線方位角（0° 平行正北）</label>
+            <span class="unit-hint">順時針 0°–359°</span>
+          </div>
+          <div class="dual-input">
+            <input type="range" id="input-azimuth-range" min="0" max="359" step="1" value="0" />
+            <input type="number" id="input-azimuth" min="0" max="359" step="1" value="0" />
+          </div>
+        </div>
+
+        <div id="mode-camera-fields" class="mode-form-group">
+          <div class="form-group">
+            <label for="input-altitude">相對航高 H (m)</label>
+            <input type="number" id="input-altitude" min="15" max="400" step="5" value="80" />
+          </div>
+          <div class="form-row-2">
+            <div class="form-group">
+              <label for="input-front-overlap">前後重疊度 (%)</label>
+              <input type="number" id="input-front-overlap" min="10" max="95" step="1" value="80" />
+            </div>
+            <div class="form-group">
+              <label for="input-side-overlap">側向重疊度 (%)</label>
+              <input type="number" id="input-side-overlap" min="10" max="95" step="1" value="70" />
+            </div>
+          </div>
+        </div>
+
+        <div id="mode-manual-fields" class="mode-form-group" hidden>
+          <div class="form-row-2">
+            <div class="form-group">
+              <label for="input-manual-spacing">航帶間距 (m)</label>
+              <input type="number" id="input-manual-spacing" min="2" max="500" step="1" value="25" />
+            </div>
+            <div class="form-group">
+              <label for="input-manual-front">曝光間距 (m)</label>
+              <input type="number" id="input-manual-front" min="2" max="500" step="1" value="15" />
+            </div>
+          </div>
+        </div>
+
+        <div class="form-row-2">
+          <div class="form-group">
+            <label for="input-speed">飛行速度 (m/s)</label>
+            <input type="number" id="input-speed" min="1" max="20" step="0.5" value="5" />
+          </div>
+          <div class="form-group">
+            <label for="input-overshoot">頭尾緩衝外擴 (m)</label>
+            <input type="number" id="input-overshoot" min="0" max="50" step="1" value="5" />
+          </div>
+        </div>
+      </div>
+
+      <!-- 模式 2：船隻水深測量參數 -->
+      <div id="panel-bathy-form" class="mode-form-group" hidden>
+        <div class="form-group">
+          <div class="label-row">
+            <label for="bathy-azimuth">主測線方位角（0° 平行正北）</label>
+            <span class="unit-hint">檢核線自動正交 +90°</span>
+          </div>
+          <div class="dual-input">
+            <input type="range" id="bathy-azimuth-range" min="0" max="359" step="1" value="0" />
+            <input type="number" id="bathy-azimuth" min="0" max="359" step="1" value="0" />
+          </div>
+        </div>
+
+        <div class="form-row-2">
+          <div class="form-group">
+            <label for="bathy-line-spacing">航線間距 (m)</label>
+            <input type="number" id="bathy-line-spacing" min="1" max="1000" step="1" value="20" />
+          </div>
+          <div class="form-group">
+            <label for="bathy-check-spacing">檢核線間距 (m)</label>
+            <input type="number" id="bathy-check-spacing" min="0" max="5000" step="5" value="100" />
+          </div>
+        </div>
+        <div class="inline-hint">修改航線間距時，檢核線間距自動跳為 5 倍，亦可人工修改（設 0 不產出檢核線）。</div>
+
+        <div class="form-group">
+          <label>船隻測深儀器（勾選自動帶入預設船速）</label>
+          <div class="sonar-grid">
+            <label class="sonar-option"><input type="radio" name="sonar-type" value="single" checked /><span>單音束</span></label>
+            <label class="sonar-option"><input type="radio" name="sonar-type" value="multi" /><span>多音束</span></label>
+            <label class="sonar-option"><input type="radio" name="sonar-type" value="sidescan" /><span>側掃聲納</span></label>
+          </div>
+        </div>
+
+        <div class="form-row-2">
+          <div class="form-group">
+            <label for="bathy-speed">船隻速度 (節)</label>
+            <input type="number" id="bathy-speed" min="0.5" max="20" step="0.5" value="5" />
+          </div>
+          <div class="form-group">
+            <label for="bathy-overshoot">頭尾緩衝外擴 (m)</label>
+            <input type="number" id="bathy-overshoot" min="0" max="100" step="1" value="5" />
+          </div>
+        </div>
+
+        <div class="bathy-note-box">
+          <strong>備註：</strong>單音束的速度為4~8節，多音束的速度為3~6節，側掃聲納的速度為2~5節。
+        </div>
+      </div>
+
+      <div id="planner-warning" class="warning-box" hidden></div>
+
+      <!-- 遙測儀表板（統一單行灰色換算備註） -->
+      <div class="telemetry-grid">
+        <div class="telemetry-card highlight">
+          <span class="t-label" id="lbl-stat-dist">飛行總路徑</span>
+          <strong class="t-value" id="stat-total-dist">-- m</strong>
+          <small class="t-sub" id="stat-total-km">換算：-- km</small>
+        </div>
+        <div class="telemetry-card highlight">
+          <span class="t-label" id="lbl-stat-time">預估總花時 (+10分整備)</span>
+          <strong class="t-value" id="stat-total-time">-- 分</strong>
+          <small class="t-sub" id="stat-total-hours">換算：-- 小時</small>
+        </div>
+        <div class="telemetry-card">
+          <span class="t-label" id="lbl-stat-c3">測區面積</span>
+          <strong class="t-value" id="stat-c3">-- m²</strong>
+        </div>
+        <div class="telemetry-card">
+          <span class="t-label" id="lbl-stat-c4">航帶 / 曝光間距</span>
+          <strong class="t-value" id="stat-c4">-- m</strong>
+        </div>
+        <div class="telemetry-card">
+          <span class="t-label" id="lbl-stat-c5">預估拍攝張數</span>
+          <strong class="t-value" id="stat-c5">-- 張</strong>
+        </div>
+        <div class="telemetry-card">
+          <span class="t-label" id="lbl-stat-c6">地面解析度 (GSD)</span>
+          <strong class="t-value" id="stat-c6">-- cm/px</strong>
+        </div>
+      </div>
+    </div>
+  </aside>
+
+  <!-- 右下角坐標與 EPSG 切換 -->
+  <footer class="crs-bar glass-panel">
+    <div class="coord-readout" id="coord-display">E: ---, N: ---</div>
+    <div class="crs-divider"></div>
+    <label for="epsg-select" class="crs-label">坐標系</label>
+    <select id="epsg-select" class="crs-select">
+      <option value="EPSG:3826" selected>EPSG:3826 (TWD97 台灣本島)</option>
+      <option value="EPSG:3825">EPSG:3825 (TWD97 澎湖金馬)</option>
+      <option value="EPSG:4326">EPSG:4326 (WGS84 經緯度)</option>
+    </select>
+  </footer>
+
+  <!-- 對話框 1：匯入來源坐標系確認 -->
+  <div id="crs-modal" class="modal-backdrop" hidden>
+    <div class="modal-card glass-panel">
+      <div class="modal-header">
+        <h3>確認來源檔案坐標系統</h3>
+        <button id="crs-modal-close" class="icon-close">✕</button>
+      </div>
+      <div class="modal-body">
+        <p class="modal-desc" id="crs-modal-desc"></p>
+        <div class="sample-coord-box" id="crs-sample-coord">原始坐標抽樣: --</div>
+        <div class="form-group">
+          <label for="crs-modal-select">請指定此檔案之 EPSG 坐標系</label>
+          <select id="crs-modal-select">
+            <option value="EPSG:3826">EPSG:3826 (TWD97 TM2 台灣本島 121°)</option>
+            <option value="EPSG:3825">EPSG:3825 (TWD97 TM2 澎湖金馬 119°)</option>
+            <option value="EPSG:4326">EPSG:4326 (WGS84 / TWD97 經緯度)</option>
+          </select>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button id="crs-modal-cancel" class="tool-btn">取消</button>
+        <button id="crs-modal-confirm" class="tool-btn primary">確認匯入並套圖</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 對話框 2：匯出航線設定視窗 -->
+  <div id="export-modal" class="modal-backdrop" hidden>
+    <div class="modal-card glass-panel">
+      <div class="modal-header">
+        <h3 id="export-modal-title">匯出 UAV 飛行路徑</h3>
+        <button id="export-modal-close" class="icon-close">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-group">
+          <label for="export-filename">輸出檔案名稱（免填副檔名）</label>
+          <input type="text" id="export-filename" value="UAV_FlightPlan" />
+        </div>
+        <div class="form-group">
+          <label>選擇輸出格式</label>
+          <div class="format-grid">
+            <label class="format-card"><input type="radio" name="export-format" value="shp" checked /><div class="format-box"><strong>.SHP (ZIP)</strong><span>含 .shx/.dbf/.prj/.cpg</span></div></label>
+            <label class="format-card"><input type="radio" name="export-format" value="dxf" /><div class="format-box"><strong>.DXF</strong><span>AutoCAD 分層圖檔</span></div></label>
+            <label class="format-card"><input type="radio" name="export-format" value="kml" /><div class="format-box"><strong>.KML</strong><span>Google Earth 圖檔</span></div></label>
+            <label class="format-card"><input type="radio" name="export-format" value="kmz" /><div class="format-box"><strong>.KMZ</strong><span>壓縮封裝航線檔</span></div></label>
+          </div>
+        </div>
+        <div class="form-group">
+          <div class="label-row">
+            <label for="export-crs-select">輸出坐標系統 (CRS)</label>
+            <span class="unit-hint" id="export-crs-note">預設同步右下角坐標系</span>
+          </div>
+          <select id="export-crs-select">
+            <option value="EPSG:3826">EPSG:3826 (TWD97 台灣本島)</option>
+            <option value="EPSG:3825">EPSG:3825 (TWD97 澎湖金馬)</option>
+            <option value="EPSG:4326">EPSG:4326 (WGS84 經緯度)</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label>匯出內容選項</label>
+          <div class="export-checks">
+            <label class="layer-item"><input type="checkbox" id="exp-inc-path" checked /><span id="exp-lbl-path">UAV 飛行路徑（含航程、耗時與重疊度屬性）</span></label>
+            <label class="layer-item"><input type="checkbox" id="exp-inc-sub" checked /><span id="exp-lbl-sub">曝光拍照點位 (Waypoints)</span></label>
+            <label class="layer-item"><input type="checkbox" id="exp-inc-aoi" checked /><span id="exp-lbl-aoi"><strong>包含飛行範圍</strong>（測區多邊形 AOI）</span></label>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button id="export-modal-cancel" class="tool-btn">取消</button>
+        <button id="export-modal-run" class="tool-btn success">立即產出並下載</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 對話框 3：經緯度快速定位 (緯度,經度) -->
+  <div id="goto-modal" class="modal-backdrop" hidden>
+    <div class="modal-card glass-panel modal-compact">
+      <div class="modal-header">
+        <h3>經緯度快速定位</h3>
+        <button id="goto-modal-close" class="icon-close">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-group">
+          <label for="goto-coord-input">請輸入坐標（格式：緯度, 經度）</label>
+          <input
+            type="text"
+            id="goto-coord-input"
+            placeholder="例如：23.709400, 120.543300"
+            autocomplete="off"
+          />
+          <div class="inline-hint">支援直接貼上 Google Maps 複製之「緯度, 經度」格式（按 Enter 立即定位）。</div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button id="goto-modal-cancel" class="tool-btn">取消</button>
+        <button id="goto-modal-confirm" class="tool-btn primary">定位並放大視角</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="status-toast" class="toast" hidden></div>
+
+  <script src="https://cdn.jsdelivr.net/npm/proj4@2.11.0/dist/proj4.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/ol@v10.2.1/dist/ol.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
+  <script src="js/map-core.js"></script>
+  <script src="js/uav-planner.js"></script>
+  <script src="js/spatial-io.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
