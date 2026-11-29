@@ -7,11 +7,14 @@
  */
 (function () {
   'use strict';
+  const isLocalDev =
+    window.location.protocol === 'file:' ||
+    window.location.hostname === '127.0.0.1' ||
+    window.location.hostname === 'localhost';
 
   const CONFIG = {
-    // 本機開發除錯時可暫時改為 true；正式發佈至線上務必保持 false
-    DEV_BYPASS: false,
-    // 啟用 debugger 計時陷阱（可攔截透過右鍵「檢查」或選單開啟的 DevTools）
+    // 本機開發 (file:/// 或 localhost) 自動停用方便除錯；上線至 GitHub Pages 自動啟用防護
+    DEV_BYPASS: isLocalDev,
     ENABLE_DEBUGGER_TRAP: true,
     CHECK_INTERVAL_MS: 800,
     TRAP_THRESHOLD_MS: 120
